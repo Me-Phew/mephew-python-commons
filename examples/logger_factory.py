@@ -6,7 +6,7 @@ LIBRARY_PATH = Path(__file__).resolve().parents[1] / "src" / "mephew_python_comm
 
 sys.path.append(str(LIBRARY_PATH))
 
-from mephew_python_commons.logger_factory import LoggerFactory
+from mephew_python_commons.logger_factory import LoggerFactory  # noqa: E402 - needs the sys.path entry above
 
 logger_factory = LoggerFactory(log_files_prefix="logger_factory_demo")
 
@@ -19,6 +19,6 @@ logger.error("This is an error message.")
 logger.critical("This is a critical message.")
 
 try:
-    1 / 0  # This will raise a ZeroDivisionError
+    1 / 0  # noqa: B018 - raises ZeroDivisionError on purpose
 except ZeroDivisionError as e:
     logger.exception("An exception occurred: %s", e)
