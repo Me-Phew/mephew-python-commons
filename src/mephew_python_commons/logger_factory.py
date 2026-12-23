@@ -6,9 +6,30 @@ support for console logging and general/error-specific rotated log files.
 """
 
 import logging
+import re
 import threading
+from pathlib import Path
 
 from concurrent_log_handler import ConcurrentTimedRotatingFileHandler
+
+#: 10 MiB. With 7 older files a log takes at most 80 MiB, and a logger with its error log 160 MiB.
+DEFAULT_MAX_BYTES = 10 * 1024 * 1024
+
+
+class _RotatingFileHandler(ConcurrentTimedRotatingFileHandler):
+    """Starts a new file at midnight and at a size limit, and deletes the oldest files first.
+
+    The base class orders the files of one day by the number at the end of their names. It also gives
+    the name of a deleted file to the next one, which then counts as the oldest and is deleted at once.
+    """
+
+    def getFilesToDelete(self) -> list[str]:
+        current = Path(self.baseFilename)
+        older_name = re.compile(re.escape(current.name) + r"\.\d{4}-\d{2}-\d{2}(\.\d+)?")
+        older_files = [file for file in current.parent.iterdir() if older_name.fullmatch(file.name)]
+        # The time of the last message in the file.
+        older_files.sort(key=lambda file: file.stat().st_mtime_ns, reverse=True)
+        return [str(file) for file in older_files[self.backupCount :]]
 
 
 class LoggerFactory:
@@ -33,6 +54,7 @@ class LoggerFactory:
         *,
         log_files_prefix: str,
         backup_count: int = 7,
+        max_bytes: int = DEFAULT_MAX_BYTES,
         encoding: str = "utf-8",
         file_log_formatter: logging.Formatter = DEFAULT_FILE_LOG_FORMATTER,
         stream_log_formatter: logging.Formatter = DEFAULT_STREAM_LOG_FORMATTER,
@@ -45,8 +67,10 @@ class LoggerFactory:
             log_files_prefix (str): The base prefix for log file names. This will be
                 used to generate `{log_files_prefix}.log` and `{log_files_prefix}.error.log`
                 by default
-            backup_count (int, optional): The number of backup log files to keep.
-                Defaults to 7
+            backup_count (int, optional): The number of older files to keep for each log file.
+                Defaults to 7. With 0 nothing is ever deleted
+            max_bytes (int, optional): The size at which a log file is closed and a new one started,
+                besides the daily change at midnight. Defaults to 10 MiB. 0 turns the size limit off
             encoding (str, optional): The encoding for log files
                 Defaults to "utf-8"
             file_log_formatter (logging.Formatter, optional): The default formatter
@@ -56,6 +80,7 @@ class LoggerFactory:
         """
         self._log_files_prefix = log_files_prefix
         self._backup_count = backup_count
+        self._max_bytes = max_bytes
         self._encoding = encoding
         self._file_log_formatter = file_log_formatter
         self._stream_log_formatter = stream_log_formatter
@@ -112,20 +137,22 @@ class LoggerFactory:
             logger.propagate = False
 
             # Handler for writing ERROR level logs to a separate, rotated file.
-            error_log_file_handler = ConcurrentTimedRotatingFileHandler(
+            error_log_file_handler = _RotatingFileHandler(
                 final_error_log_file_name,
                 when="midnight",
                 backupCount=self._backup_count,
+                maxBytes=self._max_bytes,
                 encoding=self._encoding,
             )
             error_log_file_handler.setFormatter(final_file_formatter)
             error_log_file_handler.setLevel(logging.ERROR)
 
             # Handler for writing all logs to a general, rotated file.
-            general_log_file_handler = ConcurrentTimedRotatingFileHandler(
+            general_log_file_handler = _RotatingFileHandler(
                 final_log_file_name,
                 when="midnight",
                 backupCount=self._backup_count,
+                maxBytes=self._max_bytes,
                 encoding=self._encoding,
             )
             general_log_file_handler.setFormatter(final_file_formatter)

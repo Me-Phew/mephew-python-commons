@@ -32,7 +32,8 @@ The `logger_factory` module provides a `LoggerFactory` class to configure and cr
 - **Console Logging:** Logs messages to the standard console (stream).
 - **General File Logging:** Logs all messages (from the specified level up) to a general log file (e.g., `app.log`).
 - **Dedicated Error Logging:** Logs only `ERROR` level messages and higher to a separate error log file (e.g., `app.error.log`), making it easy to isolate critical issues.
-- **Log Rotation:** Automatically rotates log files daily at midnight.
+- **Log Rotation:** Starts a new log file at midnight and when the file reaches `max_bytes` (10 MiB by default), and deletes the oldest files.
+- **Known Upper Limit:** The files of one `log_files_prefix` take at most `2 × (backup_count + 1) × max_bytes`, because the general and the error log each have a current file and `backup_count` (7 by default) older ones. With the defaults that is 160 MiB. A file can go over the limit by its last message.
 - **Idempotent:** Prevents duplicate handlers if `get_logger` is called multiple times for the same logger name.
 
 ## Usage Example
@@ -53,6 +54,10 @@ logger_factory = LoggerFactory(
     log_files_prefix="logs/app"
 )
 ```
+
+`backup_count` counts files, not days. A program that writes a lot fills more than one file a day, so its files go back less far. Raise `max_bytes` or `backup_count` to keep more. With `max_bytes=0` files change only at midnight and have no size limit, and with `backup_count=0` nothing is deleted.
+
+Several files of one day get a number at the end of the name. Freed names are used again, so the number does not tell the order. The time of the last change does.
 
 #### 2. Use the Factory in Your Application
 
