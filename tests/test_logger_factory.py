@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import inspect
 import logging
+import os
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -98,6 +100,79 @@ def test_files_of_earlier_days_go_first_and_others_are_left_alone(get_logger: Ge
 
     assert not any(file.exists() for file in earlier)
     assert other.read_text() == "keep"
+
+
+@pytest.fixture
+def stuck_disk(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A disk that does not confirm anything until the end of the test."""
+    end = threading.Event()
+    monkeypatch.setattr(os, "fsync", lambda _file: end.wait())
+    yield
+    end.set()
+
+
+def _run(action: Callable[[], None]) -> None:
+    """Fails, and does not hang, when the action never ends."""
+    thread = threading.Thread(target=action, daemon=True)
+    thread.start()
+    thread.join(timeout=5)
+    assert not thread.is_alive(), "it waits for the disk"
+
+
+def _set_time_of_next_file(directory: Path, content: str) -> None:
+    for name in (".__app.lock", ".__app.error.lock"):
+        (directory / name).write_text(content)
+
+
+@pytest.mark.usefixtures("stuck_disk")
+def test_a_new_logger_does_not_wait_for_the_disk(get_logger: GetLogger, tmp_path: Path) -> None:
+    _run(lambda: get_logger("first").error("message 1"))
+
+    assert _messages([tmp_path / "app.log"]) == _messages([tmp_path / "app.error.log"]) == [1]
+
+
+@pytest.mark.usefixtures("stuck_disk")
+def test_a_new_file_does_not_wait_for_the_disk(get_logger: GetLogger, tmp_path: Path) -> None:
+    def fill_a_file_and_start_a_new_day() -> None:
+        logger = get_logger("first")
+        for number in range(100):
+            logger.info("message %d", number)
+        assert len(_files(tmp_path, "app.log")) > 1
+        _set_time_of_next_file(tmp_path, str(int(time.time()) - 1))
+        logger.info("message 100")
+
+    _run(fill_a_file_and_start_a_new_day)
+
+    assert _messages([tmp_path / "app.log"]) == [100]
+
+
+def test_the_time_of_the_next_file_is_shared_between_loggers(get_logger: GetLogger, tmp_path: Path) -> None:
+    get_logger("first")
+    saved = int((tmp_path / ".__app.lock").read_text())
+    assert time.time() < saved <= time.time() + 25 * 3600
+
+    _set_time_of_next_file(tmp_path, str(saved + 60))
+    [handler, *_] = get_logger("second").handlers
+
+    assert getattr(handler, "rolloverAt", None) == saved + 60
+
+
+@pytest.mark.parametrize("damaged", ["", "17", "\0\0\0\0", "not a time"])
+def test_a_damaged_time_of_the_next_file_is_computed_again(get_logger: GetLogger, tmp_path: Path, damaged: str) -> None:
+    """What a power cut can leave behind. It must not stop the log or the change of files."""
+    _set_time_of_next_file(tmp_path, damaged)
+    logger = get_logger("first")
+    assert int((tmp_path / ".__app.lock").read_text()) > time.time()
+
+    # The same again, for a logger that already runs.
+    _set_time_of_next_file(tmp_path, damaged)
+    for number in range(1000):
+        logger.info("message %d", number)
+
+    files = _files(tmp_path, "app.log")
+    assert len(files) == BACKUP_COUNT + 1
+    assert _messages(files)[-1] == 999
+    assert int((tmp_path / ".__app.lock").read_text()) > time.time()
 
 
 def test_the_default_limit_is_the_one_in_the_readme() -> None:
