@@ -23,6 +23,21 @@ class _RotatingFileHandler(ConcurrentTimedRotatingFileHandler):
     the name of a deleted file to the next one, which then counts as the oldest and is deleted at once.
     """
 
+    def write_rollover_time(self) -> None:
+        """Saves the time of the next daily file for the other loggers, without waiting for the disk.
+
+        The base class syncs the lock file to the disk while it holds the lock of the log. On a busy disk
+        that takes seconds, and every thread that logs has to wait. A time that is lost in a power cut is
+        simply computed again.
+        """
+        lock_file = self.clh.stream_lock
+        if not lock_file or not self.clh.is_locked:
+            return
+        lock_file.seek(0)
+        lock_file.write(str(self.rolloverAt))
+        lock_file.truncate()
+        lock_file.flush()
+
     def getFilesToDelete(self) -> list[str]:
         current = Path(self.baseFilename)
         older_name = re.compile(re.escape(current.name) + r"\.\d{4}-\d{2}-\d{2}(\.\d+)?")
